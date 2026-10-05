@@ -13,14 +13,14 @@ import pymupdf
 from .db import uid
 from .dedupe import is_exact_duplicate
 from .question_quality import (
+    QualityReview,
     extract_testable_facts,
     has_substantive_source_text,
     obvious_trivia_reason,
     quality_review,
-    QualityReview,
 )
 
-PROMPT_VERSION = "2026-10-01.v2"
+PROMPT_VERSION = "2026-10-03.v1"
 
 
 _JAPANESE_PARTICLES = re.compile(
@@ -389,6 +389,7 @@ class OpenAIProvider(MockProvider):
             "wordなら重要語の意味・役割を根拠にした問い、shortなら理由・条件・手順などを説明する問いにする。"
             "word_bank指定なら本文に語群を記載してください。"
             "各問題のsource_referencesは入力のsource_keyを1つだけ指定してください。"
+            "questionsの問数はmajor_count×sub_countに一致させてください。1問の指定なら必ず1問だけ返してください。"
             + duplicate_guidance
             + "tested_conceptは問う知識・概念の短い標準名、answer_targetは正解の中心となる語句、question_goalはremember|explain|apply|compare|judge|sequenceから必ず1つ選ぶ。"
             'JSON形式 {"questions":[{"body":"問題","tested_concept":"問う概念","answer_target":"正解の中心","question_goal":"explain","question_type":"choice|blank|word|short","choices":["選択肢本文"],"answer":"正解（選択式は選択肢本文と完全一致）","accepted_answers":[],"explanation":"解説","grading_rubric":"短文採点基準","source_references":[{"source_key":"SOURCE_1"}],"warnings":[],"parent":"第1問"}]}。'
@@ -429,7 +430,7 @@ class OpenAIProvider(MockProvider):
                     for index, chunk in enumerate(chunks)
                 ],
             },
-        )["questions"]
+        ).get("questions", [])
 
     def review_question(self, candidate):
         result = self.ask(

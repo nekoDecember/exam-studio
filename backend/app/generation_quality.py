@@ -11,10 +11,20 @@ class GenerationBudget:
     blocked_sources: set[str] = field(default_factory=set)
     rejection_counts: dict[str, int] = field(default_factory=dict)
     rejected_questions: list[dict] = field(default_factory=list)
+    source_failures: dict[str, int] = field(default_factory=dict)
+    source_feedback: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def exhausted(self):
-        return self.attempted_count >= self.requested_count * 3
+        return self.attempted_count >= max(12, self.requested_count * 5)
+
+    def defer_source(self, source_id, feedback):
+        """Try other evidence first; retire a source only after three failed visits."""
+        failures = self.source_failures.get(source_id, 0) + 1
+        self.source_failures[source_id] = failures
+        self.source_feedback[source_id] = feedback
+        if failures >= 3:
+            self.blocked_sources.add(source_id)
 
     def reject(self, question, reasons):
         self.rejected_count += 1

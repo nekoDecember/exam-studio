@@ -2,13 +2,12 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
-
 from app import db
 from app.main import app
-from app.providers import MockProvider, OpenAIProvider, OpenAIAPIError
+from app.providers import MockProvider, OpenAIAPIError, OpenAIProvider
 from app.question_quality import QualityReview, quality_review
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures/question_quality.json").read_text()
@@ -152,7 +151,7 @@ def test_all_rejected_finishes_without_empty_set(client, monkeypatch):
     )
     job = generate(client, material(3), count=5, job=True)
     assert job["status"] == "partial" and job["completed"] == job["accepted_count"] == 0
-    assert job["stop_reason"] == "candidate_exhausted" and job["attempted_count"] == 3
+    assert job["stop_reason"] == "candidate_exhausted" and job["attempted_count"] == 9
     assert (
         not job["set_ids"]
         and db.all_items("sets") == []
@@ -216,9 +215,9 @@ def test_budget_is_shared_across_twenty_question_batches(client, monkeypatch):
     monkeypatch.setattr(MockProvider, "review_question", review)
     job = generate(client, material(100), count=21, job=True)
     assert (
-        len(calls) == 63
-        and job["attempted_count"] == 63
-        and job["rejected_count"] == 43
+        len(calls) == 105
+        and job["attempted_count"] == 105
+        and job["rejected_count"] == 85
     )
     assert (
         job["status"] == "partial" and job["accepted_count"] == job["completed"] == 20
@@ -353,3 +352,109 @@ def test_lan_origin_write_guard(client):
     assert (
         client.post("/api/questions", json=question, headers=headers).status_code == 403
     )
+
+
+@pytest.mark.parametrize("first", [[], None, {}, [None]])
+def test_empty_candidate_moves_on_and_reaches_target(client, monkeypatch, first):
+    calls = []
+
+    def create(self, recipe, chunks):
+        calls.append(chunks[0]["text"])
+        return first if len(calls) == 1 else [candidate()]
+
+    monkeypatch.setattr(MockProvider, "generate_question_set", create)
+    result = generate(client, material(2))
+    assert result["accepted_count"] == 1
+    assert result["stop_reason"] == "target_reached"
+    assert result["rejection_counts"] == {"empty_candidate": 1}
+    assert calls[0] != calls[1]
+
+
+def test_extra_candidates_still_require_review(client, monkeypatch):
+    monkeypatch.setattr(
+        MockProvider,
+        "generate_question_set",
+        lambda *args: [None, candidate(), candidate()],
+    )
+    result = generate(client, material(1))
+    assert result["accepted_count"] == 1
+    assert result["questions"][0]["quality_review"]["acceptable"] is True
+
+
+def test_rejected_source_revisited_with_feedback(client, monkeypatch):
+    calls = []
+
+    def create(self, recipe, chunks):
+        calls.append(recipe.get("ng_feedback"))
+        return [
+            candidate("この資料のタイトルは何ですか。", "報告書")
+            if len(calls) == 1
+            else candidate()
+        ]
+
+    monkeypatch.setattr(MockProvider, "generate_question_set", create)
+    result = generate(client, material(1))
+    assert result["accepted_count"] == 1 and len(calls) == 2
+    assert calls[1]
+
+
+def test_hundred_question_job_survives_empty_first_candidate(client, monkeypatch):
+    calls = []
+
+    def create(self, recipe, chunks):
+        index = len(calls)
+        calls.append(index)
+        return (
+            []
+            if index == 0
+            else [candidate(f"管理対象{index}の方針は何ですか。", f"記録保全{index}")]
+        )
+
+    monkeypatch.setattr(MockProvider, "generate_question_set", create)
+    job = generate(client, material(170), count=100, job=True)
+    assert job["status"] == "complete"
+    assert job["completed"] == job["accepted_count"] == 100
+    assert len(job["set_ids"]) == 5
+    assert job["rejection_counts"] == {"empty_candidate": 1}
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("2026年9月30日", False),
+        ("2026年9月", False),
+        ("38", False),
+        ("売上高100億円", True),
+        ("目標：2028年", True),
+    ],
+)
+def test_dates_do_not_hide_labeled_numeric_facts(text, expected):
+    from app.question_quality import has_substantive_source_text
+
+    assert has_substantive_source_text(text) is expected
+
+
+def test_malformed_json_candidate_recovers(client, monkeypatch):
+    calls = []
+
+    def create(self, recipe, chunks):
+        calls.append(chunks)
+        if len(calls) == 1:
+            raise json.JSONDecodeError("invalid JSON", "", 0)
+        return [candidate()]
+
+    monkeypatch.setattr(MockProvider, "generate_question_set", create)
+    result = generate(client, material(2))
+    assert result["accepted_count"] == 1
+    assert result["rejection_counts"] == {"empty_candidate": 1}
+
+
+def test_upstream_error_is_not_treated_as_empty_candidate(client, monkeypatch):
+    def create(*args):
+        raise OpenAIAPIError(401, "authentication failed")
+
+    monkeypatch.setattr(MockProvider, "generate_question_set", create)
+    job = generate(client, material(2), job=True)
+    assert job["status"] == "failed"
+    assert "401" in job["error"]
+    assert job["attempted_count"] == 1

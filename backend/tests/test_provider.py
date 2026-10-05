@@ -1,9 +1,8 @@
 import pymupdf
-from fastapi.testclient import TestClient
-
 from app import db
 from app.main import app
 from app.providers import OpenAIAPIError, OpenAIProvider
+from fastapi.testclient import TestClient
 
 
 class Response:
@@ -57,12 +56,18 @@ def test_openai_api_error_message_is_preserved(monkeypatch):
             response = httpx.Response(
                 self.status_code,
                 request=request,
-                json={"error": {"message": "The selected model cannot process this file."}},
+                json={
+                    "error": {"message": "The selected model cannot process this file."}
+                },
             )
-            raise httpx.HTTPStatusError("bad request", request=request, response=response)
+            raise httpx.HTTPStatusError(
+                "bad request", request=request, response=response
+            )
 
         def json(self):
-            return {"error": {"message": "The selected model cannot process this file."}}
+            return {
+                "error": {"message": "The selected model cannot process this file."}
+            }
 
     class ErrorClient(Client):
         def post(self, url, headers, json):
@@ -165,11 +170,9 @@ def test_invalid_generation_is_atomic(tmp_path, monkeypatch):
             "app.providers.MockProvider.generate_question_set",
             lambda *args: [{"body": "x", "choices": ["a"], "answer": "b"}] * 3,
         )
-        assert (
-            client.post(
-                "/api/generate", json={"recipe_id": "sample-recipe"}
-            ).status_code
-            == 422
-        )
+        response = client.post("/api/generate", json={"recipe_id": "sample-recipe"})
+        assert response.status_code == 200
+        assert response.json()["accepted_count"] == 0
+        assert response.json()["stop_reason"] == "candidate_exhausted"
         assert len(db.all_items("questions")) == 6
         assert db.all_items("sets") == []

@@ -35,16 +35,16 @@ from .dedupe import (
     source_locations_overlap,
     unused_source_locations,
 )
+from .generation_quality import CHANGE_SOURCE_CODES, GenerationBudget
 from .models import BulkQuestionDeletion, Generation, Grade, Question, Recipe
-from .generation_quality import GenerationBudget, CHANGE_SOURCE_CODES
 from .parser import ALLOWED, MAX_CHUNK_CHARS, parse, split_chunks
 from .providers import PROMPT_VERSION, OpenAIAPIError, provider
 from .question_quality import (
+    QUALITY_VERSION,
+    QualityReview,
     has_substantive_source_text,
     obvious_trivia_reason,
     quality_review,
-    QualityReview,
-    QUALITY_VERSION,
 )
 from .seed import seed
 
@@ -1011,12 +1011,26 @@ def regenerate_question_candidate(
             "text": str(source_unit.get("text") or ""),
         }
     ]
-    replacement = ai_call(
-        provider().generate_question_set, call_recipe, source_for_model
+    try:
+        replacement = ai_call(
+            provider().generate_question_set, call_recipe, source_for_model
+        )
+    except HTTPException as error:
+        if isinstance(error.__cause__, (json.JSONDecodeError, KeyError, TypeError)):
+            return None
+        raise
+    # A count mismatch is a candidate failure, not a failure of the whole job.
+    # Extra candidates still go through the same independent quality review.
+    if not isinstance(replacement, list):
+        return None
+    return next(
+        (
+            item
+            for item in replacement
+            if isinstance(item, dict) and item.get("body") and item.get("answer")
+        ),
+        None,
     )
-    if len(replacement) != 1:
-        raise HTTPException(422, "問題の作り直しに失敗しました。再生成してください")
-    return replacement[0]
 
 
 def ensure_question_format(item, source_chunks):
@@ -1282,7 +1296,7 @@ def _generate(
             unit = available[0]
             source_pool.remove(unit)
             source_pool.append(unit)
-            feedback = []
+            feedback = budget.source_feedback.get(unit["id"], [])
             accepted = False
             for attempt in range(MAX_DUPLICATE_RETRIES + 1):
                 if budget.exhausted:
@@ -1304,6 +1318,13 @@ def _generate(
                     [*existing_questions, *pending],
                     f"第{len(set_questions) // recipe['sub_count'] + 1}問",
                 )
+                if item is None:
+                    reasons = [
+                        {
+                            "code": "empty_candidate",
+                            "message": "questionsに根拠のある問題を1問入れてください。別の数値・名称・条件も検討してください",
+                        }
+                    ]
                 review = None
                 if not reasons:
                     evidence = [{"text": unit["text"]}]
@@ -1339,7 +1360,10 @@ def _generate(
                 if reasons:
                     budget.reject(item if isinstance(item, dict) else {}, reasons)
                     feedback = [reason["message"] for reason in reasons]
-                    if any(reason["code"] in CHANGE_SOURCE_CODES for reason in reasons):
+                    if any(
+                        reason["code"] in CHANGE_SOURCE_CODES | {"empty_candidate"}
+                        for reason in reasons
+                    ):
                         break
                     continue
                 question.update(
@@ -1365,7 +1389,10 @@ def _generate(
                 accepted = True
                 break
             if not accepted:
-                budget.blocked_sources.add(unit["id"])
+                budget.defer_source(unit["id"], feedback)
+            else:
+                budget.source_failures.pop(unit["id"], None)
+                budget.source_feedback.pop(unit["id"], None)
         if set_questions:
             sets.append(
                 {
@@ -1458,6 +1485,7 @@ def _generate(
         "accepted_count": len(pending),
         "rejected_count": budget.rejected_count - rejected_before,
         "attempted_count": budget.attempted_count - attempted_before,
+        "rejection_counts": dict(budget.rejection_counts),
         "stop_reason": stop_reason,
     }
 
@@ -1590,6 +1618,7 @@ def generation_progress(job_id, budget, saved_count):
             reviewed_count=saved_count + pending_count,
             attempted_count=budget.attempted_count,
             rejected_count=budget.rejected_count,
+            rejection_counts=dict(budget.rejection_counts),
         )
 
     return update
@@ -1622,6 +1651,7 @@ def run_direct_generation_job(job_id, payload):
                 reviewed_count=completed,
                 rejected_count=budget.rejected_count,
                 attempted_count=budget.attempted_count,
+                rejection_counts=dict(budget.rejection_counts),
                 set_ids=list(dict.fromkeys(set_ids)),
             )
             if stop_reason != "target_reached":
@@ -1664,6 +1694,7 @@ def run_recipe_generation_job(job_id, recipe, set_count):
                 reviewed_count=accepted_count,
                 rejected_count=budget.rejected_count,
                 attempted_count=budget.attempted_count,
+                rejection_counts=dict(budget.rejection_counts),
                 set_ids=list(dict.fromkeys(set_ids)),
                 stop_reason=result["stop_reason"],
             )

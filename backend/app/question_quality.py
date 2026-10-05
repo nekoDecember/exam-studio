@@ -2,8 +2,8 @@
 
 import re
 import unicodedata
-
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, model_validator
 
 QUALITY_VERSION = "2026-10-01.v1"
@@ -116,6 +116,7 @@ _NUMERIC_FACT = re.compile(
     re.IGNORECASE,
 )
 
+
 def _compact(value):
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return re.sub(r"\s+", "", text)
@@ -180,6 +181,17 @@ def has_substantive_source_text(value):
         if line:
             lines.append(line)
     if not lines:
+        return False
+
+    # Standalone publication dates/page numbers offer no subject to ask about.
+    # Keep labeled goals and deadlines, even when they are short table rows.
+    if all(
+        re.fullmatch(
+            r"(?:\d{4}[年./-]\s*\d{1,2}(?:[月./-]\s*\d{1,2}日?)?月?|\d+\s*(?:ページ|頁)?)",
+            line,
+        )
+        for line in lines
+    ):
         return False
 
     if any(_EXPLANATORY_CUE.search(line) for line in lines):
