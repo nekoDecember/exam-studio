@@ -1,7 +1,7 @@
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
-certifi==2026.7.22
+certifi==2026.10.19
 click==8.5.0
 et_xmlfile==2.0.0
 fastapi==0.141.1
@@ -12,13 +12,13 @@ idna==3.19
 iniconfig==2.3.0
 openpyxl==3.1.5
 packaging==26.3
-pillow==12.3.0
+pillow==13.0.0
 pluggy==1.6.0
 pydantic==2.13.5
 pydantic_core==2.46.5
 pymupdf==1.28.2
 Pygments==2.21.0
-pypdf==6.18.1
+pypdf==6.19.0
 pytesseract==0.3.13
 pytest==9.1.1
 python-multipart==0.0.32
